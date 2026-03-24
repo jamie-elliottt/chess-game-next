@@ -76,29 +76,34 @@ function computeCaptures(game: Chess): {
   });
 
   function buildPieces(col: 'w' | 'b', captured: Record<string, number>): React.ReactNode[] {
-    const imgs: React.ReactNode[] = [];
+    const groups: React.ReactNode[] = [];
     PIECE_ORDER.forEach(type => {
-      for (let i = 0; i < captured[type]; i++) {
-        const code = col + type.toUpperCase();
-        imgs.push(
-          <img
-            key={`${code}-${i}`}
-            src={PIECE_IMG(code)}
-            alt={type}
-            className="w-5 h-5 opacity-90"
-          />
-        );
-      }
+      const count = captured[type];
+      if (count === 0) return;
+      const code = col + type.toUpperCase();
+      groups.push(
+        <div key={type} className="flex items-center">
+          {Array.from({ length: count }, (_, i) => (
+            <img
+              key={i}
+              src={PIECE_IMG(code)}
+              alt={type}
+              className="w-8 h-8 opacity-90"
+              style={{ marginLeft: i === 0 ? 0 : '-12px' }}
+            />
+          ))}
+        </div>
+      );
     });
-    return imgs;
+    return groups;
   }
 
   const diff = wVal - bVal;
   const topPieces = buildPieces('w', capturedW);
   const botPieces = buildPieces('b', capturedB);
 
-  if (diff < 0) topPieces.push(<span key="adv" className="text-xs font-bold text-indigo-400 ml-1">+{-diff}</span>);
-  if (diff > 0) botPieces.push(<span key="adv" className="text-xs font-bold text-indigo-400 ml-1">+{diff}</span>);
+  if (diff < 0) topPieces.push(<span key="adv" className="text-sm font-bold text-indigo-400 ml-2">+{-diff}</span>);
+  if (diff > 0) botPieces.push(<span key="adv" className="text-sm font-bold text-indigo-400 ml-2">+{diff}</span>);
 
   return { topHtml: topPieces, botHtml: botPieces };
 }
@@ -128,12 +133,12 @@ export default function ChessGame() {
   const [lastMove,      setLastMove]      = useState<LastMove | null>(null);
   const [selectedSq,    setSelectedSq]    = useState<string | null>(null);
   const [legalTargets,  setLegalTargets]  = useState<LegalTarget[]>([]);
+  const [hoverTargets,  setHoverTargets]  = useState<LegalTarget[]>([]);
   const [orientation,   setOrientation]   = useState<'white' | 'black'>('white');
   const [boardTheme,    setBoardTheme]    = useState<'brown' | 'green'>('brown');
   const [showPlayMenu,  setShowPlayMenu]  = useState(false);
   const [status,        setStatus]        = useState({ text: 'White to move', type: 'active' as StatusType });
   const [moveHistory,   setMoveHistory]   = useState<string[]>([]);
-  const [pgn,           setPgn]           = useState('');
   const [pendingPromo,  setPendingPromo]  = useState<PendingPromo | null>(null);
   const [captureNodes,  setCaptureNodes]  = useState<{ top: React.ReactNode[]; bot: React.ReactNode[] }>({ top: [], bot: [] });
 
@@ -150,7 +155,6 @@ export default function ChessGame() {
     setFen(game.fen());
     setStatus(computeStatus(game, thinking));
     setMoveHistory(game.history());
-    setPgn(game.pgn({ newline: '\n', maxWidth: 55 }));
     const { topHtml, botHtml } = computeCaptures(game);
     setCaptureNodes({ top: topHtml, bot: botHtml });
   }, []);
@@ -254,7 +258,13 @@ export default function ChessGame() {
       return false; // snap back; board updates after dialog choice
     }
 
-    const result = game.move({ from: sourceSquare as Square, to: targetSquare as Square });
+    if (sourceSquare === targetSquare) return false;
+    let result;
+    try {
+      result = game.move({ from: sourceSquare as Square, to: targetSquare as Square });
+    } catch {
+      return false;
+    }
     if (!result) return false;
     afterMove(result.from, result.to, gameMode, playerColor);
     return true;
@@ -301,10 +311,13 @@ export default function ChessGame() {
       }
 
       // Try normal move
-      const result = game.move({ from: selectedSq as Square, to: square as Square });
-      if (result) {
-        afterMove(result.from, result.to, gameMode, playerColor);
-        return;
+      if (selectedSq !== square) {
+        let result;
+        try { result = game.move({ from: selectedSq as Square, to: square as Square }); } catch { /* invalid */ }
+        if (result) {
+          afterMove(result.from, result.to, gameMode, playerColor);
+          return;
+        }
       }
     }
 
@@ -331,15 +344,32 @@ export default function ChessGame() {
   const completePromotion = useCallback((promo: 'q' | 'r' | 'b' | 'n') => {
     if (!pendingPromo) return;
     const game = gameRef.current;
-    const result = game.move({
-      from: pendingPromo.from as Square,
-      to:   pendingPromo.to as Square,
-      promotion: promo,
-    });
+    let result;
+    try {
+      result = game.move({ from: pendingPromo.from as Square, to: pendingPromo.to as Square, promotion: promo });
+    } catch { /* invalid */ }
     setPendingPromo(null);
     if (!result) return;
     afterMove(result.from, result.to, gameMode, playerColor);
   }, [pendingPromo, gameMode, playerColor, afterMove]);
+
+  // ── Hover highlights ──────────────────────────────────────────────────────
+
+  const onMouseOverSquare = useCallback(({ piece, square }: { piece: { pieceType: string } | null; square: string }) => {
+    if (!piece || selectedSq) return;
+    const game = gameRef.current;
+    if (game.isGameOver() || aiThinking) return;
+    const pieceColor = piece.pieceType[0] as PlayerColor;
+    if (pieceColor !== game.turn()) return;
+    if (gameMode === 'hva' && pieceColor !== playerColor) return;
+    if (gameMode === 'hvo' && pieceColor !== myColor) return;
+    const moves = game.moves({ square: square as Square, verbose: true });
+    setHoverTargets(moves.map(m => ({ sq: m.to, isCapture: !!game.get(m.to as Square) })));
+  }, [selectedSq, aiThinking, gameMode, playerColor, myColor]);
+
+  const onMouseOutSquare = useCallback(() => {
+    setHoverTargets([]);
+  }, []);
 
   // ── Square highlights ─────────────────────────────────────────────────────
 
@@ -355,14 +385,22 @@ export default function ChessGame() {
       styles[selectedSq] = { backgroundColor: 'rgba(255,230,0,0.4)' };
     }
 
+    // Hover dots (shown when no piece is selected yet)
+    hoverTargets.forEach(({ sq, isCapture }) => {
+      styles[sq] = isCapture
+        ? { background: 'radial-gradient(circle, transparent 52%, rgba(0,0,0,0.5) 53%, rgba(0,0,0,0.5) 72%, transparent 73%)' }
+        : { background: 'radial-gradient(circle, rgba(0,0,0,0.45) 28%, transparent 29%)' };
+    });
+
+    // Click-selected dots (shown after clicking a piece)
     legalTargets.forEach(({ sq, isCapture }) => {
       styles[sq] = isCapture
-        ? { background: 'radial-gradient(circle, transparent 50%, rgba(0,0,0,0.3) 51%, rgba(0,0,0,0.3) 70%, transparent 71%)' }
-        : { background: 'radial-gradient(circle, rgba(0,0,0,0.25) 26%, transparent 27%)' };
+        ? { background: 'radial-gradient(circle, transparent 52%, rgba(0,0,0,0.5) 53%, rgba(0,0,0,0.5) 72%, transparent 73%)' }
+        : { background: 'radial-gradient(circle, rgba(0,0,0,0.45) 28%, transparent 29%)' };
     });
 
     return styles;
-  }, [lastMove, selectedSq, legalTargets]);
+  }, [lastMove, selectedSq, hoverTargets, legalTargets]);
 
   // ── Mode change ───────────────────────────────────────────────────────────
 
@@ -490,20 +528,20 @@ export default function ChessGame() {
   }
 
   return (
-    <div className="flex gap-6 items-start max-w-5xl w-full">
+    <div className="flex gap-8 items-start max-w-7xl w-full">
 
       {/* ── Left Controls ────────────────────────────────────────────── */}
-      <div className="flex flex-col gap-3 w-44 shrink-0 pt-10">
+      <div className="flex flex-col gap-4 w-56 shrink-0 pt-12">
 
         {/* Play / Mode Selector */}
         <div className="flex flex-col gap-2">
           <button
             onClick={() => setShowPlayMenu(v => !v)}
-            className="flex items-center justify-between w-full px-3 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors"
+            className="flex items-center justify-between w-full px-4 py-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-base font-semibold transition-colors"
           >
             <span>Play</span>
             <svg
-              className={`w-4 h-4 transition-transform ${showPlayMenu ? 'rotate-180' : ''}`}
+              className={`w-5 h-5 transition-transform ${showPlayMenu ? 'rotate-180' : ''}`}
               fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}
             >
               <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
@@ -516,7 +554,7 @@ export default function ChessGame() {
                 <button
                   key={m}
                   onClick={() => handleModeChange(m)}
-                  className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${
+                  className={`w-full text-left px-4 py-2.5 rounded-lg text-base transition-colors ${
                     gameMode === m
                       ? 'bg-indigo-700 text-white font-semibold'
                       : 'bg-[#1e1e36] text-[#b0b0d0] hover:bg-[#2a2a50] hover:text-white'
@@ -530,14 +568,14 @@ export default function ChessGame() {
 
           {/* Current mode badge */}
           {!showPlayMenu && (
-            <p className="text-xs text-[#666688] px-1">{modeLabels[gameMode]}</p>
+            <p className="text-sm text-[#666688] px-1">{modeLabels[gameMode]}</p>
           )}
         </div>
 
         {/* Color picker (HvA only) */}
         {gameMode === 'hva' && (
           <div className="flex flex-col gap-1">
-            <p className="text-xs text-[#666688] uppercase tracking-wide">Play as</p>
+            <p className="text-sm text-[#666688] uppercase tracking-wide">Play as</p>
             <div className="flex gap-2">
               {(['w', 'b'] as PlayerColor[]).map(c => (
                 <button
@@ -548,7 +586,7 @@ export default function ChessGame() {
                     setOrientation(newOrient);
                     startNewGame(gameMode, c, newOrient);
                   }}
-                  className={`flex-1 py-1.5 rounded text-xs font-semibold transition-colors ${
+                  className={`flex-1 py-2 rounded text-sm font-semibold transition-colors ${
                     playerColor === c
                       ? 'bg-indigo-600 text-white'
                       : 'bg-[#1e1e36] text-[#b0b0d0] hover:bg-[#2a2a50]'
@@ -566,7 +604,7 @@ export default function ChessGame() {
         {/* New Game */}
         <button
           onClick={() => startNewGame(gameMode, playerColor, orientation)}
-          className="w-full px-3 py-2 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-sm text-[#d4d4e8] font-medium transition-colors"
+          className="w-full px-4 py-2.5 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-base text-[#d4d4e8] font-medium transition-colors"
         >
           New Game
         </button>
@@ -574,7 +612,7 @@ export default function ChessGame() {
         {/* Flip */}
         <button
           onClick={() => setOrientation(o => o === 'white' ? 'black' : 'white')}
-          className="w-full px-3 py-2 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-sm text-[#d4d4e8] font-medium transition-colors"
+          className="w-full px-4 py-2.5 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-base text-[#d4d4e8] font-medium transition-colors"
         >
           Flip Board
         </button>
@@ -583,7 +621,7 @@ export default function ChessGame() {
         <button
           onClick={handleUndo}
           disabled={gameMode === 'hvo' || aiThinking}
-          className="w-full px-3 py-2 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-sm text-[#d4d4e8] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          className="w-full px-4 py-2.5 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-base text-[#d4d4e8] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
         >
           Undo
         </button>
@@ -592,13 +630,13 @@ export default function ChessGame() {
 
         {/* Board theme */}
         <div className="flex flex-col gap-1">
-          <p className="text-xs text-[#666688] uppercase tracking-wide">Board</p>
+          <p className="text-sm text-[#666688] uppercase tracking-wide">Board</p>
           <div className="flex gap-2">
             {(['brown', 'green'] as const).map(t => (
               <button
                 key={t}
                 onClick={() => setBoardTheme(t)}
-                className={`flex-1 py-1.5 rounded text-xs font-semibold capitalize transition-colors ${
+                className={`flex-1 py-2 rounded text-sm font-semibold capitalize transition-colors ${
                   boardTheme === t
                     ? 'bg-indigo-600 text-white'
                     : 'bg-[#1e1e36] text-[#b0b0d0] hover:bg-[#2a2a50]'
@@ -618,7 +656,7 @@ export default function ChessGame() {
               <>
                 <button
                   onClick={handleCreateRoom}
-                  className="w-full px-3 py-2 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-sm text-[#d4d4e8] font-medium transition-colors"
+                  className="w-full px-4 py-2.5 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-base text-[#d4d4e8] font-medium transition-colors"
                 >
                   Create Room
                 </button>
@@ -632,7 +670,7 @@ export default function ChessGame() {
                   />
                   <button
                     onClick={handleJoinRoom}
-                    className="w-full px-3 py-2 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-sm text-[#d4d4e8] font-medium transition-colors"
+                    className="w-full px-4 py-2.5 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] hover:border-[#5555aa] text-base text-[#d4d4e8] font-medium transition-colors"
                   >
                     Join Room
                   </button>
@@ -640,23 +678,23 @@ export default function ChessGame() {
               </>
             )}
             {roomStage === 'waiting' && (
-              <div className="text-xs text-[#b0b0d0]">
+              <div className="text-sm text-[#b0b0d0]">
                 <p className="mb-1">Share this code:</p>
-                <p className="text-lg font-bold tracking-widest text-indigo-400 font-mono">{roomCode}</p>
+                <p className="text-xl font-bold tracking-widest text-indigo-400 font-mono">{roomCode}</p>
                 <button
                   onClick={() => navigator.clipboard.writeText(roomCode)}
-                  className="mt-2 w-full px-3 py-1.5 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] text-xs text-[#d4d4e8] transition-colors"
+                  className="mt-2 w-full px-4 py-2 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] text-sm text-[#d4d4e8] transition-colors"
                 >
                   Copy Code
                 </button>
               </div>
             )}
             {roomStage === 'active' && (
-              <div className="text-xs">
+              <div className="text-sm">
                 <p className="text-[#8888aa] mb-2">{roomInfo}</p>
                 <button
                   onClick={handleLeaveRoom}
-                  className="w-full px-3 py-1.5 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] text-xs text-[#d4d4e8] transition-colors"
+                  className="w-full px-4 py-2 rounded-lg bg-[#252540] hover:bg-[#33335a] border border-[#3a3a5c] text-sm text-[#d4d4e8] transition-colors"
                 >
                   Leave Game
                 </button>
@@ -667,14 +705,14 @@ export default function ChessGame() {
       </div>
 
       {/* ── Board Area ───────────────────────────────────────────────── */}
-      <div className="flex flex-col items-center gap-2 flex-1 min-w-0">
+      <div className="flex flex-col items-center gap-3 flex-1 min-w-0">
 
         {/* Opponent bar (top) */}
-        <div className="flex items-center gap-2 w-full px-3 py-2 bg-[#1a1a2e] rounded-lg text-sm">
-          <span className="font-semibold text-[#e0e0f0]">
+        <div className="flex flex-col items-center gap-1.5 w-full px-4 py-3 bg-[#1a1a2e] rounded-xl text-center">
+          <span className="text-base font-semibold text-[#e0e0f0]">
             {orientation === 'white' ? 'Black' : 'White'}
           </span>
-          <div className="flex flex-wrap items-center gap-px min-h-[20px]">
+          <div className="flex flex-wrap justify-center items-center gap-2 min-h-[32px]">
             {orientation === 'white' ? captureNodes.top : captureNodes.bot}
           </div>
         </div>
@@ -690,6 +728,8 @@ export default function ChessGame() {
               canDragPiece,
               onPieceDrop,
               onSquareClick,
+              onMouseOverSquare,
+              onMouseOutSquare,
               animationDurationInMs: 150,
             }}
           />
@@ -720,36 +760,36 @@ export default function ChessGame() {
         </div>
 
         {/* Player bar (bottom) */}
-        <div className="flex items-center gap-2 w-full px-3 py-2 bg-[#1a1a2e] rounded-lg text-sm">
-          <span className="font-semibold text-[#e0e0f0]">
+        <div className="flex flex-col items-center gap-1.5 w-full px-4 py-3 bg-[#1a1a2e] rounded-xl text-center">
+          <span className="text-base font-semibold text-[#e0e0f0]">
             {orientation === 'white' ? 'White' : 'Black'}
           </span>
-          <div className="flex flex-wrap items-center gap-px min-h-[20px]">
+          <div className="flex flex-wrap justify-center items-center gap-2 min-h-[32px]">
             {orientation === 'white' ? captureNodes.bot : captureNodes.top}
           </div>
         </div>
 
         {/* Status bar */}
-        <div className={`w-full px-4 py-2.5 rounded-lg text-sm font-semibold transition-all ${STATUS_STYLES[status.type]}`}>
+        <div className={`w-full px-5 py-3 rounded-lg text-base font-semibold text-center transition-all ${STATUS_STYLES[status.type]}`}>
           {status.text}
         </div>
       </div>
 
       {/* ── History Panel ────────────────────────────────────────────── */}
       <div
-        className="flex flex-col w-72 shrink-0 bg-[#141428] rounded-xl border border-[#2a2a46] p-4"
+        className="flex flex-col w-96 shrink-0 bg-[#141428] rounded-2xl border border-[#2a2a46] p-8"
         style={{ maxHeight: 'calc(100vh - 40px)' }}
       >
-        <h2 className="text-xs font-bold uppercase tracking-widest text-[#8888aa] mb-3 pb-2 border-b border-[#2a2a46]">
+        <h2 className="text-base font-bold uppercase tracking-widest text-[#8888aa] mb-6 pb-4 border-b border-[#2a2a46] text-center">
           Move History
         </h2>
 
         <div className="overflow-y-auto flex-1 [scrollbar-width:thin] [scrollbar-color:#3a3a5c_transparent]">
-          <table className="w-full border-collapse">
+          <table className="w-full border-collapse ml-4">
             <thead>
               <tr>
                 {['#', 'White', 'Black'].map(h => (
-                  <th key={h} className="text-left text-[10px] uppercase tracking-wider text-[#666688] px-2 py-1 sticky top-0 bg-[#141428]">
+                  <th key={h} className={`text-left text-sm uppercase tracking-wider text-[#666688] py-2 sticky top-0 bg-[#141428] ${h === '#' ? 'pl-6 pr-4' : 'px-4'}`}>
                     {h}
                   </th>
                 ))}
@@ -758,13 +798,13 @@ export default function ChessGame() {
             <tbody>
               {historyRows.map((row, i) => (
                 <tr key={i} className="hover:bg-white/[0.04]">
-                  <td className="px-2 py-1 text-[11px] text-[#555577] w-8">{row.n}.</td>
-                  <td className={`px-2 py-1 font-mono text-[13px] min-w-[80px] ${
+                  <td className="pl-6 pr-4 py-2 text-sm text-[#555577] w-14">{row.n}.</td>
+                  <td className={`px-4 py-2 font-mono text-base min-w-[100px] ${
                     i === historyRows.length - 1 && moveHistory.length % 2 !== 0
                       ? 'text-white font-bold'
                       : 'text-[#b0b0d0]'
                   }`}>{row.white}</td>
-                  <td className={`px-2 py-1 font-mono text-[13px] ${
+                  <td className={`px-4 py-2 font-mono text-base ${
                     i === historyRows.length - 1 && moveHistory.length % 2 === 0 && row.black
                       ? 'text-white font-bold'
                       : 'text-[#b0b0d0]'
@@ -774,16 +814,6 @@ export default function ChessGame() {
             </tbody>
           </table>
           <div ref={historyEndRef} />
-        </div>
-
-        <div className="mt-3 pt-3 border-t border-[#2a2a46]">
-          <label className="text-[10px] uppercase tracking-wider text-[#666688] block mb-1.5">PGN</label>
-          <textarea
-            readOnly
-            value={pgn}
-            spellCheck={false}
-            className="w-full h-20 bg-[#0f0f1a] border border-[#2a2a46] rounded text-[11px] font-mono text-[#7788aa] p-2 resize-none leading-relaxed outline-none"
-          />
         </div>
       </div>
     </div>
